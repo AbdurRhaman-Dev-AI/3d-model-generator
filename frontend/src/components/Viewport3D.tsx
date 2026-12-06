@@ -109,9 +109,9 @@ const LoadedAsset: React.FC<LoadedAssetProps> = ({
         setSceneObj(root);
         onPartsDiscovered(partNames);
 
-        // Capture thumbnail on next frame if missing
+        // Capture thumbnail after React commits sceneObj and studio Lightformers render
         if (!model.has_thumbnail) {
-          requestAnimationFrame(() => {
+          setTimeout(() => {
             if (cancelled) return;
             gl.render(scene, camera);
             gl.domElement.toBlob(async (blob) => {
@@ -124,7 +124,7 @@ const LoadedAsset: React.FC<LoadedAssetProps> = ({
                 }
               }
             }, 'image/png');
-          });
+          }, 450);
         }
       },
       undefined,
