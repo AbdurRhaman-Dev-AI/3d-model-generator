@@ -24,12 +24,14 @@ export interface GenerateFormValues {
 
 interface LeftSidebarProps {
   isGenerating: boolean;
+  generationProgress: number;
   colabOnline: boolean;
   onGenerate: (values: GenerateFormValues) => void;
 }
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   isGenerating,
+  generationProgress,
   colabOnline,
   onGenerate,
 }) => {
@@ -381,7 +383,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-[#232735] disabled:text-slate-500 text-slate-950 font-bold text-sm py-3 shadow-lg shadow-emerald-500/10 transition"
         >
           <Wand2 className="w-4 h-4" />
-          {isGenerating ? 'Generating 3D Asset...' : 'Generate 3D Model'}
+          {isGenerating ? `Generating... ${generationProgress}%` : 'Generate 3D Model'}
         </button>
         <p className="mt-1.5 text-center text-[10px] text-slate-500">
           Auto-saves to disk &amp; auto-downloads full high-quality .GLB

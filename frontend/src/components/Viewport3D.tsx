@@ -175,6 +175,7 @@ const LoadedAsset: React.FC<LoadedAssetProps> = ({
 interface Viewport3DProps {
   model: ModelMetadata | null;
   isGenerating: boolean;
+  generationProgress: number;
   generationStage: string;
   onSplitParts: (id: string) => void;
   onDecimate: (id: string) => void;
@@ -186,6 +187,7 @@ interface Viewport3DProps {
 export const Viewport3D: React.FC<Viewport3DProps> = ({
   model,
   isGenerating,
+  generationProgress,
   generationStage,
   onSplitParts,
   onDecimate,
@@ -323,13 +325,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
       {/* Generation Overlay */}
       {isGenerating && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="rounded-2xl border border-emerald-500/40 bg-[#13151c] px-6 py-5 text-center shadow-2xl max-w-xs w-full">
-            <div className="w-9 h-9 rounded-full border-2 border-emerald-400 border-t-transparent animate-spin mx-auto mb-3" />
-            <p className="text-sm font-semibold text-white">Generating Full-Quality 3D</p>
-            <p className="mt-1 text-xs text-emerald-300">{generationStage}</p>
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/65 backdrop-blur-sm">
+          <div className="rounded-2xl border border-emerald-500/40 bg-[#13151c] px-6 py-5 text-center shadow-2xl max-w-sm w-full">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-sm font-semibold text-white">Generating Full-Quality 3D</span>
+              <span className="text-base font-bold font-mono text-emerald-400">
+                {generationProgress}%
+              </span>
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-[#0c0d11] border border-[#252936] overflow-hidden mb-3">
+              <div
+                className="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 transition-all duration-500 ease-out"
+                style={{ width: `${Math.max(4, Math.min(100, generationProgress))}%` }}
+              />
+            </div>
+            <p className="text-xs font-medium text-emerald-300">{generationStage}</p>
             <p className="mt-2 text-[11px] text-slate-400">
-              Auto-saving locally &amp; auto-downloading full .GLB on completion
+              Auto-saving locally &amp; auto-downloading full .GLB at 100%
             </p>
           </div>
         </div>

@@ -56,17 +56,48 @@ export interface GenerateResponse {
   auto_download_url: string;
 }
 
-export async function generateImageTo3d(params: {
-  image: File;
-  name: string;
-  resolution: string;
-  lowPoly: boolean;
-  targetFaces: number;
-  splitParts: boolean;
-  texture: boolean;
-  textureRes: string;
-  pose: string;
-}): Promise<GenerateResponse> {
+export type ProgressCallback = (progress: number, stage: string) => void;
+
+async function pollLocalJob(
+  jobId: string,
+  onProgress?: ProgressCallback
+): Promise<GenerateResponse> {
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 800));
+    const res = await fetch(`${API_BASE}/local-jobs/${jobId}`);
+    const data = await handleJson<{
+      status: 'running' | 'completed' | 'failed';
+      progress: number;
+      stage: string;
+      error?: string | null;
+      model?: ModelMetadata | null;
+      auto_download_url?: string | null;
+    }>(res);
+
+    onProgress?.(data.progress ?? 0, data.stage ?? 'Generating...');
+    if (data.status === 'failed') {
+      throw new Error(data.error || '3D generation failed.');
+    }
+    if (data.status === 'completed' && data.model && data.auto_download_url) {
+      return { model: data.model, auto_download_url: data.auto_download_url };
+    }
+  }
+}
+
+export async function generateImageTo3d(
+  params: {
+    image: File;
+    name: string;
+    resolution: string;
+    lowPoly: boolean;
+    targetFaces: number;
+    splitParts: boolean;
+    texture: boolean;
+    textureRes: string;
+    pose: string;
+  },
+  onProgress?: ProgressCallback
+): Promise<GenerateResponse> {
   const fd = new FormData();
   fd.append('image', params.image);
   fd.append('name', params.name);
@@ -77,25 +108,31 @@ export async function generateImageTo3d(params: {
   fd.append('texture', String(params.texture));
   fd.append('texture_res', params.textureRes);
   fd.append('pose', params.pose);
+  fd.append('async_mode', 'true');
 
   const res = await fetch(`${API_BASE}/generate/image-to-3d`, {
     method: 'POST',
     body: fd,
   });
-  return handleJson<GenerateResponse>(res);
+  const started = await handleJson<{ job_id: string }>(res);
+  onProgress?.(5, 'Uploading to Colab T4 GPU...');
+  return pollLocalJob(started.job_id, onProgress);
 }
 
-export async function generateTextTo3d(params: {
-  prompt: string;
-  name: string;
-  resolution: string;
-  lowPoly: boolean;
-  targetFaces: number;
-  splitParts: boolean;
-  texture: boolean;
-  textureRes: string;
-  pose: string;
-}): Promise<GenerateResponse> {
+export async function generateTextTo3d(
+  params: {
+    prompt: string;
+    name: string;
+    resolution: string;
+    lowPoly: boolean;
+    targetFaces: number;
+    splitParts: boolean;
+    texture: boolean;
+    textureRes: string;
+    pose: string;
+  },
+  onProgress?: ProgressCallback
+): Promise<GenerateResponse> {
   const fd = new FormData();
   fd.append('prompt', params.prompt);
   fd.append('name', params.name);
@@ -106,12 +143,15 @@ export async function generateTextTo3d(params: {
   fd.append('texture', String(params.texture));
   fd.append('texture_res', params.textureRes);
   fd.append('pose', params.pose);
+  fd.append('async_mode', 'true');
 
   const res = await fetch(`${API_BASE}/generate/text-to-3d`, {
     method: 'POST',
     body: fd,
   });
-  return handleJson<GenerateResponse>(res);
+  const started = await handleJson<{ job_id: string }>(res);
+  onProgress?.(5, 'Generating white-BG 2D concept...');
+  return pollLocalJob(started.job_id, onProgress);
 }
 
 export async function uploadModelFile(file: File): Promise<ModelMetadata> {

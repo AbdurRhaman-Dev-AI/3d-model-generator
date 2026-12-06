@@ -137,10 +137,14 @@ def _finalize_saved_glb(
     return _refresh_meta_from_disk(model_id)
 
 
+LOCAL_JOBS: dict[str, dict[str, Any]] = {}
+
+
 async def _forward_to_colab(
     endpoint: str,
     data: dict[str, Any],
     files: Optional[dict[str, Any]] = None,
+    local_job_id: Optional[str] = None,
 ) -> bytes:
     """Call Colab worker (supports both async job_id polling and direct GLB binary response)."""
     colab_url = get_colab_url()
@@ -150,8 +154,14 @@ async def _forward_to_colab(
             detail="COLAB_GPU_URL is not configured. Start /colab/colab_3d_server.ipynb on Google Colab and set COLAB_GPU_URL in .env or top bar.",
         )
 
+    def _set_prog(progress: int, stage: str) -> None:
+        if local_job_id and local_job_id in LOCAL_JOBS:
+            LOCAL_JOBS[local_job_id]["progress"] = max(LOCAL_JOBS[local_job_id]["progress"], progress)
+            LOCAL_JOBS[local_job_id]["stage"] = stage
+
     headers = {"ngrok-skip-browser-warning": "true"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0)) as client:
+        _set_prog(5, "Uploading to Colab T4 GPU...")
         try:
             resp = await client.post(f"{colab_url}{endpoint}", data=data, files=files, headers=headers)
         except httpx.HTTPError as exc:
@@ -162,6 +172,7 @@ async def _forward_to_colab(
 
         content_type = resp.headers.get("content-type", "")
         if "application/json" not in content_type:
+            _set_prog(95, "Saving full-quality .GLB locally...")
             return resp.content
 
         payload = resp.json()
@@ -169,23 +180,69 @@ async def _forward_to_colab(
         if not job_id:
             raise HTTPException(status_code=502, detail=f"Unexpected Colab JSON response: {payload}")
 
+        _set_prog(10, "Queued on Tesla T4 GPU...")
+
         # Poll async job up to 10 minutes
-        for _ in range(300):
-            await asyncio.sleep(2.0)
+        for _ in range(400):
+            await asyncio.sleep(1.5)
             st = await client.get(f"{colab_url}/jobs/{job_id}", headers=headers)
             if st.status_code >= 400:
                 raise HTTPException(status_code=502, detail=f"Colab job poll failed: {st.text[:300]}")
             info = st.json()
             status = info.get("status")
+            colab_prog = int(info.get("progress") or 0)
+            colab_stage = str(info.get("stage") or "Processing on T4 GPU...")
+
+            if local_job_id and local_job_id in LOCAL_JOBS:
+                cur = int(LOCAL_JOBS[local_job_id]["progress"])
+                # Smoothly tick up toward next stage ceiling so user sees continuous progress
+                ceiling = 18 if colab_prog < 20 else (52 if colab_prog < 55 else (82 if colab_prog < 85 else 94))
+                smooth = max(cur, colab_prog)
+                if smooth < ceiling:
+                    smooth += 1
+                LOCAL_JOBS[local_job_id]["progress"] = min(94, smooth)
+                LOCAL_JOBS[local_job_id]["stage"] = colab_stage
+
             if status == "failed":
                 raise HTTPException(status_code=500, detail=info.get("error", "Colab generation failed"))
             if status == "completed":
+                _set_prog(95, "Downloading full-quality .GLB from Colab...")
                 dl = await client.get(f"{colab_url}/jobs/{job_id}/result", headers=headers)
                 if dl.status_code >= 400:
                     raise HTTPException(status_code=502, detail=f"Failed downloading result GLB: {dl.text[:300]}")
                 return dl.content
 
         raise HTTPException(status_code=504, detail="Colab 3D generation timed out after 10 minutes.")
+
+
+async def _run_local_generation_job(
+    local_job_id: str,
+    endpoint: str,
+    data: dict[str, Any],
+    files: Optional[dict[str, Any]],
+    asset_name: str,
+    source: str,
+    prompt: str,
+    settings: dict[str, Any],
+) -> None:
+    try:
+        glb_bytes = await _forward_to_colab(endpoint, data=data, files=files, local_job_id=local_job_id)
+        LOCAL_JOBS[local_job_id]["progress"] = 97
+        LOCAL_JOBS[local_job_id]["stage"] = "Auto-saving & inspecting mesh..."
+        meta = _finalize_saved_glb(glb_bytes, asset_name, source, prompt, settings)
+        LOCAL_JOBS[local_job_id].update(
+            {
+                "status": "completed",
+                "progress": 100,
+                "stage": "Completed! Auto-downloading full .GLB...",
+                "model": meta,
+                "auto_download_url": f"/api/models/{meta['id']}/file?variant=high&download=1",
+            }
+        )
+    except HTTPException as exc:
+        LOCAL_JOBS[local_job_id].update({"status": "failed", "error": str(exc.detail)})
+    except Exception as exc:
+        LOCAL_JOBS[local_job_id].update({"status": "failed", "error": str(exc)})
 
 
 class ColabUrlBody(BaseModel):
@@ -268,6 +325,14 @@ async def generate_preview_2d(
         return JSONResponse(r.json())
 
 
+@app.get("/api/local-jobs/{local_job_id}")
+def get_local_job(local_job_id: str) -> dict[str, Any]:
+    job = LOCAL_JOBS.get(local_job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+
 @app.post("/api/generate/image-to-3d")
 async def generate_image_to_3d(
     image: UploadFile = File(...),
@@ -279,6 +344,7 @@ async def generate_image_to_3d(
     texture: bool = Form(True),
     texture_res: str = Form("4K"),
     pose: str = Form("A-Pose"),
+    async_mode: bool = Form(False),
 ) -> dict[str, Any]:
     img_bytes = await image.read()
     if not img_bytes:
@@ -293,17 +359,34 @@ async def generate_image_to_3d(
         "texture_res": texture_res,
         "pose": pose,
     }
-    glb_bytes = await _forward_to_colab(
-        "/generate/image-to-3d",
-        data={
-            "resolution": resolution,
-            "texture": str(texture).lower(),
-            "texture_res": texture_res,
-            "pose": pose,
-        },
-        files={"image": (image.filename or "input.png", img_bytes, image.content_type or "image/png")},
-    )
     asset_name = name.strip() or Path(image.filename or "image_3d").stem
+    colab_data = {
+        "resolution": resolution,
+        "texture": str(texture).lower(),
+        "texture_res": texture_res,
+        "pose": pose,
+    }
+    colab_files = {"image": (image.filename or "input.png", img_bytes, image.content_type or "image/png")}
+
+    if async_mode:
+        local_job_id = uuid.uuid4().hex[:12]
+        LOCAL_JOBS[local_job_id] = {
+            "job_id": local_job_id,
+            "status": "running",
+            "progress": 5,
+            "stage": "Starting Image-to-3D job...",
+            "error": None,
+            "model": None,
+            "auto_download_url": None,
+        }
+        asyncio.create_task(
+            _run_local_generation_job(
+                local_job_id, "/generate/image-to-3d", colab_data, colab_files, asset_name, "image-to-3d", "", settings
+            )
+        )
+        return {"job_id": local_job_id}
+
+    glb_bytes = await _forward_to_colab("/generate/image-to-3d", data=colab_data, files=colab_files)
     meta = _finalize_saved_glb(glb_bytes, asset_name, "image-to-3d", "", settings)
     return {
         "model": meta,
@@ -322,6 +405,7 @@ async def generate_text_to_3d(
     texture: bool = Form(True),
     texture_res: str = Form("4K"),
     pose: str = Form("A-Pose"),
+    async_mode: bool = Form(False),
 ) -> dict[str, Any]:
     if not prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
@@ -335,17 +419,34 @@ async def generate_text_to_3d(
         "texture_res": texture_res,
         "pose": pose,
     }
-    glb_bytes = await _forward_to_colab(
-        "/generate/text-to-3d",
-        data={
-            "prompt": prompt,
-            "resolution": resolution,
-            "texture": str(texture).lower(),
-            "texture_res": texture_res,
-            "pose": pose,
-        },
-    )
     asset_name = name.strip() or prompt.strip()[:36]
+    colab_data = {
+        "prompt": prompt,
+        "resolution": resolution,
+        "texture": str(texture).lower(),
+        "texture_res": texture_res,
+        "pose": pose,
+    }
+
+    if async_mode:
+        local_job_id = uuid.uuid4().hex[:12]
+        LOCAL_JOBS[local_job_id] = {
+            "job_id": local_job_id,
+            "status": "running",
+            "progress": 5,
+            "stage": "Starting Text-to-3D job...",
+            "error": None,
+            "model": None,
+            "auto_download_url": None,
+        }
+        asyncio.create_task(
+            _run_local_generation_job(
+                local_job_id, "/generate/text-to-3d", colab_data, None, asset_name, "text-to-3d", prompt.strip(), settings
+            )
+        )
+        return {"job_id": local_job_id}
+
+    glb_bytes = await _forward_to_colab("/generate/text-to-3d", data=colab_data)
     meta = _finalize_saved_glb(glb_bytes, asset_name, "text-to-3d", prompt.strip(), settings)
     return {
         "model": meta,

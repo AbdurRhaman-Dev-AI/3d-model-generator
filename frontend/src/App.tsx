@@ -25,6 +25,7 @@ export default function App() {
   const [models, setModels] = useState<ModelMetadata[]>([]);
   const [activeModel, setActiveModel] = useState<ModelMetadata | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generationProgress, setGenerationProgress] = useState(0);
   const [generationStage, setGenerationStage] = useState('');
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
 
@@ -85,38 +86,45 @@ export default function App() {
 
   const handleGenerate = async (values: GenerateFormValues) => {
     setIsGenerating(true);
-    setGenerationStage('Uploading request to Colab T4 GPU...');
+    setGenerationProgress(5);
+    setGenerationStage('Uploading to Colab T4 GPU...');
+    const onProgress = (prog: number, stage: string) => {
+      setGenerationProgress(prog);
+      setGenerationStage(stage);
+    };
     try {
-      const stageTimer = setTimeout(
-        () => setGenerationStage('Synthesizing High-Poly Mesh & 4K PBR Textures...'),
-        4000
-      );
       const res =
         values.mode === 'image-to-3d' && values.imageFile
-          ? await generateImageTo3d({
-              image: values.imageFile,
-              name: values.name,
-              resolution: values.resolution,
-              lowPoly: values.lowPoly,
-              targetFaces: values.targetFaces,
-              splitParts: values.splitParts,
-              texture: values.texture,
-              textureRes: values.textureRes,
-              pose: values.pose,
-            })
-          : await generateTextTo3d({
-              prompt: values.prompt,
-              name: values.name,
-              resolution: values.resolution,
-              lowPoly: values.lowPoly,
-              targetFaces: values.targetFaces,
-              splitParts: values.splitParts,
-              texture: values.texture,
-              textureRes: values.textureRes,
-              pose: values.pose,
-            });
-      clearTimeout(stageTimer);
+          ? await generateImageTo3d(
+              {
+                image: values.imageFile,
+                name: values.name,
+                resolution: values.resolution,
+                lowPoly: values.lowPoly,
+                targetFaces: values.targetFaces,
+                splitParts: values.splitParts,
+                texture: values.texture,
+                textureRes: values.textureRes,
+                pose: values.pose,
+              },
+              onProgress
+            )
+          : await generateTextTo3d(
+              {
+                prompt: values.prompt,
+                name: values.name,
+                resolution: values.resolution,
+                lowPoly: values.lowPoly,
+                targetFaces: values.targetFaces,
+                splitParts: values.splitParts,
+                texture: values.texture,
+                textureRes: values.textureRes,
+                pose: values.pose,
+              },
+              onProgress
+            );
 
+      setGenerationProgress(100);
       // Auto-download full high-quality .GLB immediately upon creation
       triggerBrowserDownload(res.auto_download_url, `${res.model.name}_high_poly.glb`);
       await refreshModels(res.model.id);
@@ -126,6 +134,7 @@ export default function App() {
       showToast(err instanceof Error ? err.message : '3D Generation failed', 'err');
     } finally {
       setIsGenerating(false);
+      setGenerationProgress(0);
       setGenerationStage('');
     }
   };
@@ -260,6 +269,7 @@ export default function App() {
       <main className="flex-1 flex min-h-0">
         <LeftSidebar
           isGenerating={isGenerating}
+          generationProgress={generationProgress}
           colabOnline={Boolean(health?.colab_online)}
           onGenerate={handleGenerate}
         />
@@ -267,6 +277,7 @@ export default function App() {
         <Viewport3D
           model={activeModel}
           isGenerating={isGenerating}
+          generationProgress={generationProgress}
           generationStage={generationStage}
           onSplitParts={handleSplit}
           onDecimate={handleDecimate}
